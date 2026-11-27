@@ -470,7 +470,10 @@
                     <button type="submit" class="flex-1 py-3 px-4 rounded-full bg-[#1e9e5a] hover:bg-[#17854a] text-white text-xs font-bold transition-colors">
                         Guardar clave
                     </button>
-                    <button id="btn-delete-api-key" type="button" onclick="clearSavedApiKey()" class="hidden px-4 py-3 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold transition-colors">
+                    <button id="btn-test-api-key" type="button" onclick="testApiKeyConnection()" class="px-4 py-3 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors">
+                        Probar
+                    </button>
+                    <button id="btn-delete-api-key" type="button" onclick="clearSavedApiKey()" class="hidden px-3.5 py-3 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold transition-colors">
                         Borrar
                     </button>
                 </div>
@@ -501,6 +504,13 @@
         const API_KEY_STORAGE_KEY = 'begi_api_key_v1';
         const LEGACY_API_KEY_STORAGE_KEY = 'savia_api_key_v1';
         const DEFAULT_API_KEY = '';
+
+        // Modelos activos de Google AI Studio con respaldo automático
+        const GEMINI_MODELS = [
+            'gemini-3.5-flash-lite',
+            'gemini-3.8-flash',
+            'gemini-2.5-flash-lite'
+        ];
 
         let slots = [null, null, null];
         let visibleSlotsCount = 1;
@@ -604,9 +614,15 @@
             return Number.isInteger(n) ? String(n) : n.toFixed(1).replace('.', ',');
         }
 
-        function toggleElement(id) {
+        function toggleElement(id, chevronId) {
             const el = document.getElementById(id);
-            if (el) el.classList.toggle('hidden');
+            if (el) {
+                const isNowHidden = el.classList.toggle('hidden');
+                if (chevronId) {
+                    const icon = document.getElementById(chevronId);
+                    if (icon) icon.classList.toggle('rotate-180', !isNowHidden);
+                }
+            }
         }
 
         function openModal(id) {
@@ -630,15 +646,16 @@
             const bgClass = type === 'error'
                 ? 'bg-rose-600 text-white'
                 : 'bg-slate-900 text-white';
-            toast.className = `pointer-events-auto max-w-sm px-4 py-2.5 rounded-full text-xs font-bold shadow-lg flex items-center gap-2 transition-all duration-300 ${bgClass}`;
+            toast.className = `pointer-events-auto max-w-sm px-4 py-2.5 rounded-2xl text-xs font-bold shadow-lg flex items-center gap-2 transition-all duration-300 text-center ${bgClass}`;
             toast.textContent = message;
             container.appendChild(toast);
 
+            const duration = type === 'error' ? 4500 : 2800;
             setTimeout(() => {
                 toast.style.opacity = '0';
                 toast.style.transform = 'translateY(-6px)';
                 setTimeout(() => toast.remove(), 260);
-            }, 2800);
+            }, duration);
         }
 
         function generateMockLabelSVG(title, subtitle, accentHex = '#1e9e5a') {
@@ -708,9 +725,24 @@
             }`;
         }
 
+        function setSettingsStatus(type, message) {
+            const status = document.getElementById('settings-key-status');
+            if (!status) return;
+            if (type === 'ok') {
+                status.className = 'rounded-2xl p-3.5 text-xs flex items-center gap-2.5 bg-emerald-50 border border-emerald-200/80 text-emerald-800 font-semibold';
+                status.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4 text-[#1e9e5a] shrink-0"></i><span>${escapeHtml(message)}</span>`;
+            } else if (type === 'error') {
+                status.className = 'rounded-2xl p-3.5 text-xs flex items-center gap-2.5 bg-rose-50 border border-rose-200/80 text-rose-800 font-semibold';
+                status.innerHTML = `<i data-lucide="x-circle" class="w-4 h-4 text-rose-600 shrink-0"></i><span>${escapeHtml(message)}</span>`;
+            } else {
+                status.className = 'rounded-2xl p-3.5 text-xs flex items-center gap-2.5 bg-amber-50 border border-amber-200/80 text-amber-800 font-semibold';
+                status.innerHTML = `<i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600 shrink-0"></i><span>${escapeHtml(message)}</span>`;
+            }
+            refreshIcons();
+        }
+
         function openSettingsModal() {
             const input = document.getElementById('input-api-key');
-            const status = document.getElementById('settings-key-status');
             const delBtn = document.getElementById('btn-delete-api-key');
             const key = getEffectiveApiKey();
 
@@ -719,14 +751,11 @@
                 input.value = key;
             }
             if (delBtn) delBtn.classList.toggle('hidden', !key);
-            if (status) {
-                if (key) {
-                    status.className = 'rounded-2xl p-3.5 text-xs flex items-center gap-2.5 bg-emerald-50 border border-emerald-200/80 text-emerald-800 font-semibold';
-                    status.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4 text-[#1e9e5a] shrink-0"></i><span>Clave guardada y lista para analizar alimentos.</span>`;
-                } else {
-                    status.className = 'rounded-2xl p-3.5 text-xs flex items-center gap-2.5 bg-amber-50 border border-amber-200/80 text-amber-800 font-semibold';
-                    status.innerHTML = `<i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600 shrink-0"></i><span>Aún no has guardado tu clave gratuita de Google AI Studio.</span>`;
-                }
+
+            if (key) {
+                setSettingsStatus('ok', 'Clave guardada y lista para analizar alimentos.');
+            } else {
+                setSettingsStatus('warn', 'Aún no has guardado tu clave gratuita de Google AI Studio.');
             }
             openModal('modal-settings');
         }
@@ -744,7 +773,7 @@
         function saveApiKeyFromModal(event) {
             event.preventDefault();
             const input = document.getElementById('input-api-key');
-            const val = String(input?.value || '').trim();
+            const val = String(input?.value || '').trim().replace(/\s+/g, '');
             if (!val) {
                 showToast('Pega una clave válida antes de guardar.', 'error');
                 return;
@@ -756,6 +785,52 @@
                 showToast('Clave guardada en tu dispositivo');
             } catch (e) {
                 showToast('No se pudo guardar en este navegador.', 'error');
+            }
+        }
+
+        async function testApiKeyConnection() {
+            const input = document.getElementById('input-api-key');
+            const btn = document.getElementById('btn-test-api-key');
+            const key = String(input?.value || getEffectiveApiKey() || '').trim().replace(/\s+/g, '');
+            if (!key) {
+                setSettingsStatus('error', 'Pega primero tu clave de Google AI Studio.');
+                return;
+            }
+
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Probando...';
+            }
+
+            try {
+                let lastErr = '';
+                for (const model of GEMINI_MODELS) {
+                    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            contents: [{ role: 'user', parts: [{ text: 'Responde solo: OK' }] }]
+                        })
+                    });
+                    if (res.ok) {
+                        try { localStorage.setItem(API_KEY_STORAGE_KEY, key); } catch (e) {}
+                        updateSettingsDot();
+                        setSettingsStatus('ok', `Conexión correcta usando ${model}. ¡Ya puedes analizar!`);
+                        return;
+                    }
+                    const errData = await res.json().catch(() => ({}));
+                    lastErr = errData?.error?.message || `HTTP ${res.status}`;
+                    if (res.status === 400 || res.status === 401) break;
+                }
+                setSettingsStatus('error', `No se pudo conectar: ${lastErr.slice(0, 100)}`);
+            } catch (err) {
+                setSettingsStatus('error', 'Error de red. Comprueba tu conexión a internet.');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = 'Probar';
+                }
             }
         }
 
@@ -965,7 +1040,6 @@
                     const img = new Image();
                     img.onerror = reject;
                     img.onload = () => {
-                        // Imagen optimizada para IA (máx 1024px)
                         const maxDim = 1024;
                         let w = img.width;
                         let h = img.height;
@@ -982,7 +1056,6 @@
                         const apiDataUrl = canvas.toDataURL('image/jpeg', 0.78);
                         const apiBase64 = apiDataUrl.split(',')[1];
 
-                        // Miniatura ligera para historial y vista rápida (máx 180px)
                         const thumbMax = 180;
                         const tRatio = Math.min(thumbMax / img.width, thumbMax / img.height, 1);
                         const tw = Math.max(1, Math.round(img.width * tRatio));
@@ -1108,7 +1181,6 @@
             try {
                 await stopBarcodeScanner();
 
-                // 1) Intento ultrarrápido con BarcodeDetector nativo del navegador si existe
                 if ('BarcodeDetector' in window) {
                     try {
                         const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
@@ -1120,12 +1192,9 @@
                             lookupBarcodeOpenFoodFacts(clean);
                             return;
                         }
-                    } catch (e) {
-                        // Continúa con Html5Qrcode
-                    }
+                    } catch (e) {}
                 }
 
-                // 2) Respaldo con Html5Qrcode.scanFile
                 if (typeof Html5Qrcode !== 'undefined') {
                     const formats = getSupportedBarcodeFormats();
                     const tempScanner = new Html5Qrcode('barcode-reader', formats ? { formatsToSupport: formats, verbose: false } : { verbose: false });
@@ -1422,15 +1491,24 @@
                 switchView('results');
             } catch (error) {
                 stopLoadingExperience();
-                console.error(error);
+                console.error('Error en análisis Begi:', error);
                 switchView('compare');
-                showToast('Error al analizar. Revisa tu clave o conexión, o prueba el botón Ejemplo.', 'error');
+                const msg = error?.userMessage || 'Error al analizar. Revisa tu clave en Ajustes (botón Probar) o tu conexión.';
+                showToast(msg, 'error');
             }
         }
 
+        function parseJsonSafely(rawText) {
+            const cleaned = String(rawText || '')
+                .trim()
+                .replace(/^```(?:json)?\s*/i, '')
+                .replace(/\s*```$/i, '')
+                .trim();
+            return JSON.parse(cleaned);
+        }
+
         async function callGeminiVisionAPI(activeItems) {
-            const effectiveKey = getEffectiveApiKey();
-            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(effectiveKey)}`;
+            const effectiveKey = getEffectiveApiKey().replace(/\s+/g, '');
 
             const systemInstructionText = `Eres un nutricionista experto en etiquetado alimentario europeo y español.
 Analiza entre 1 y 3 alimentos (fotos de etiquetas o datos de Open Food Facts, en el orden proporcionado) y determina cuál es la opción más saludable.
@@ -1556,17 +1634,58 @@ Responde SIEMPRE en español claro y directo.`;
                 }
             };
 
-            const response = await fetch(apiUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
+            let lastError = null;
 
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const result = await response.json();
-            const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (!text) throw new Error('Respuesta vacía');
-            return JSON.parse(text);
+            for (const model of GEMINI_MODELS) {
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(effectiveKey)}`;
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) {
+                        const errBody = await response.json().catch(() => ({}));
+                        const apiMsg = errBody?.error?.message || `HTTP ${response.status}`;
+                        const err = new Error(`${model}: ${apiMsg}`);
+
+                        if (response.status === 400 && /api key/i.test(apiMsg)) {
+                            err.userMessage = 'Tu clave API no es válida. Revísala en Ajustes.';
+                            throw err;
+                        }
+                        if (response.status === 401) {
+                            err.userMessage = 'Clave API no autorizada. Genera una nueva en Google AI Studio.';
+                            throw err;
+                        }
+                        if (response.status === 429) {
+                            err.userMessage = 'Límite gratuito alcanzado temporalmente. Espera 1 minuto e inténtalo de nuevo.';
+                            lastError = err;
+                            continue;
+                        }
+                        // Si el modelo devuelve 403/404/503, prueba automáticamente el siguiente
+                        err.userMessage = `Error de Google IA (${response.status}): ${apiMsg.slice(0, 90)}`;
+                        lastError = err;
+                        continue;
+                    }
+
+                    const result = await response.json();
+                    const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (!text) {
+                        lastError = new Error(`${model}: Respuesta vacía`);
+                        lastError.userMessage = 'La IA devolvió una respuesta vacía. Inténtalo de nuevo.';
+                        continue;
+                    }
+                    return parseJsonSafely(text);
+                } catch (err) {
+                    if (err?.userMessage && /clave api/i.test(err.userMessage)) {
+                        throw err;
+                    }
+                    lastError = err;
+                }
+            }
+
+            throw lastError || new Error('No se pudo conectar con ningún modelo de Gemini.');
         }
 
         // ==========================================
@@ -1672,6 +1791,7 @@ Responde SIEMPRE en español claro y directo.`;
             const isMulti = products.length > 1;
             const winner = products[record.winnerIndex] || products[0];
             const winnerCat = getHealthCategoryFromScore(winner.healthScore);
+            const winnerFallbackThumb = generateMockLabelSVG((winner.name || 'Alimento').slice(0, 14), `${winner.healthScore}%`, winnerCat.hex);
 
             const pricedProducts = products
                 .map((p, idx) => ({ idx, score: p.healthScore, pricePerKg: p.pricePerKg }))
@@ -1691,16 +1811,41 @@ Responde SIEMPRE en español claro y directo.`;
                 });
 
             let html = `
-                <div class="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 shadow-yukaCard space-y-3">
-                    <div class="flex items-center justify-between gap-3">
-                        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full ${winnerCat.softBg} ${winnerCat.textClass} text-xs font-bold">
-                            <span class="w-2 h-2 rounded-full ${winnerCat.dotClass}"></span>
-                            ${isMulti ? 'Mejor elección' : 'Resultado Begi'}
-                        </span>
-                        <span class="text-sm font-extrabold ${winnerCat.textClass}">${winner.healthScore}% · ${winnerCat.label}</span>
+                <div class="bg-white rounded-3xl border border-[#1e9e5a]/30 shadow-yukaCard overflow-hidden">
+                    <div class="p-5 sm:p-6 flex items-center gap-4">
+                        <div class="relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden bg-slate-50 border border-slate-100 shadow-sm shrink-0">
+                            <img src="${winner.thumbDataUrl || winnerFallbackThumb}" alt="${escapeHtml(winner.name)}" class="w-full h-full object-cover" onerror="this.src='${winnerFallbackThumb}'">
+                            ${isMulti ? `
+                                <span class="absolute top-1.5 left-1.5 w-6 h-6 rounded-full bg-[#1e9e5a] text-white flex items-center justify-center shadow-sm" title="Mejor opción">
+                                    <i data-lucide="trophy" class="w-3.5 h-3.5"></i>
+                                </span>
+                            ` : ''}
+                        </div>
+                        <div class="flex-1 min-w-0 space-y-1.5">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full ${winnerCat.softBg} ${winnerCat.textClass} text-[11px] font-bold">
+                                    <span class="w-2 h-2 rounded-full ${winnerCat.dotClass}"></span>
+                                    ${isMulti ? 'Mejor elección' : 'Resultado Begi'}
+                                </span>
+                                <span class="text-xs sm:text-sm font-extrabold ${winnerCat.textClass}">${winner.healthScore}% · ${winnerCat.label}</span>
+                            </div>
+                            <h2 class="text-lg sm:text-xl font-extrabold text-slate-900 leading-snug">${escapeHtml(winner.name)}</h2>
+                            ${winner.supermarkets && winner.supermarkets.length ? `<div class="flex flex-wrap gap-1 pt-0.5">${buildSupermarketTags(winner.supermarkets)}</div>` : ''}
+                        </div>
                     </div>
-                    <h2 class="text-xl font-extrabold text-slate-900 leading-snug">${escapeHtml(winner.name)}</h2>
-                    <p class="text-sm text-slate-600 leading-relaxed">${escapeHtml(record.comparisonSummary)}</p>
+
+                    <div class="border-t border-slate-100 bg-slate-50/70">
+                        <button type="button" onclick="toggleElement('winner-summary-detail', 'winner-summary-chevron')" class="w-full px-5 sm:px-6 py-3.5 flex items-center justify-between gap-2 text-xs font-bold text-slate-700 hover:text-slate-900 transition-colors">
+                            <span class="flex items-center gap-2">
+                                <i data-lucide="file-text" class="w-3.5 h-3.5 text-[#1e9e5a]"></i>
+                                <span>${isMulti ? 'Ver conclusión y por qué es la mejor opción' : 'Ver conclusión del análisis'}</span>
+                            </span>
+                            <i id="winner-summary-chevron" data-lucide="chevron-down" class="w-4 h-4 text-slate-400 transition-transform duration-200"></i>
+                        </button>
+                        <div id="winner-summary-detail" class="hidden px-5 sm:px-6 pb-4">
+                            <p class="text-xs sm:text-sm text-slate-600 leading-relaxed bg-white rounded-2xl p-3.5 border border-slate-200/70">${escapeHtml(record.comparisonSummary)}</p>
+                        </div>
+                    </div>
                 </div>
             `;
 
@@ -1797,19 +1942,25 @@ Responde SIEMPRE en español claro y directo.`;
                         ${buildHealthierAlternativesSection(p.healthierAlternatives, p.originalIndex)}
 
                         <div class="border-t border-slate-100 bg-slate-50/60">
-                            <button type="button" onclick="toggleElement('${detailId}')" class="w-full px-5 sm:px-6 py-3.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-600 hover:text-slate-900">
+                            <button type="button" onclick="toggleElement('${detailId}', '${detailId}-chevron')" class="w-full px-5 sm:px-6 py-3.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-600 hover:text-slate-900">
                                 <span class="flex items-center gap-2 min-w-0">
                                     <i data-lucide="flask-conical" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
                                     <span class="truncate">Ingredientes y semáforo de aditivos</span>
                                 </span>
                                 <span class="flex items-center gap-2 shrink-0">
                                     ${buildAdditivesSummaryBadges(p.keyAdditives)}
-                                    <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400"></i>
+                                    <i id="${detailId}-chevron" data-lucide="chevron-down" class="w-4 h-4 text-slate-400 transition-transform duration-200"></i>
                                 </span>
                             </button>
-                            <div id="${detailId}" class="hidden px-5 sm:px-6 pb-4 space-y-3 text-xs text-slate-600 leading-relaxed">
-                                <p>${escapeHtml(p.ingredientsAnalysis || 'Sin información detallada.')}</p>
-                                ${buildAdditivesTrafficLight(p.keyAdditives)}
+                            <div id="${detailId}" class="hidden px-5 sm:px-6 pb-5 space-y-3 text-xs">
+                                <div class="bg-white rounded-2xl p-3.5 border border-slate-200/80 space-y-1">
+                                    <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Análisis de ingredientes</p>
+                                    <p class="text-slate-600 leading-relaxed">${escapeHtml(p.ingredientsAnalysis || 'Sin detalles disponibles.')}</p>
+                                </div>
+                                <div class="space-y-1.5">
+                                    <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Semáforo de aditivos</p>
+                                    ${buildAdditivesTrafficLight(p.keyAdditives)}
+                                </div>
                             </div>
                         </div>
                     </article>
@@ -1818,6 +1969,20 @@ Responde SIEMPRE en español claro y directo.`;
 
             container.innerHTML = html;
             refreshIcons();
+        }
+
+        function buildAlternativeUrls(alt) {
+            const cleanName = String(alt?.name || '').replace(/[+]/g, ' ').replace(/\s+/g, ' ').trim();
+            const firstStore = Array.isArray(alt?.supermarkets) && alt.supermarkets[0]
+                ? String(alt.supermarkets[0]).trim()
+                : '';
+            const isGenericStore = !firstStore || /habituales|supermercado|varios|cualquier/i.test(firstStore);
+            const shoppingQuery = isGenericStore ? cleanName : `${cleanName} ${firstStore}`;
+
+            return {
+                openFoodFactsUrl: `https://es.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(cleanName)}&search_simple=1&action=process`,
+                shopSearchUrl: `https://www.google.es/search?tbm=shop&q=${encodeURIComponent(shoppingQuery)}`
+            };
         }
 
         function buildHealthierAlternativesSection(alternatives, productIndex) {
@@ -1836,8 +2001,7 @@ Responde SIEMPRE en español claro y directo.`;
                             const score = Math.max(0, Math.min(100, Math.round(alt.estimatedScore || 85)));
                             const cat = getHealthCategoryFromScore(score);
                             const inBasket = isProductInBasket(alt.name);
-                            const storeHint = (alt.supermarkets && alt.supermarkets[0]) ? ` ${alt.supermarkets[0]}` : '';
-                            const searchUrl = `https://www.google.com/search?q=${encodeURIComponent((alt.name || '') + storeHint + ' supermercado España')}`;
+                            const { openFoodFactsUrl, shopSearchUrl } = buildAlternativeUrls(alt);
 
                             return `
                                 <div class="bg-white rounded-2xl p-3.5 border border-emerald-200/90 shadow-sm space-y-2">
@@ -1862,10 +2026,14 @@ Responde SIEMPRE en español claro y directo.`;
                                         </button>
                                     </div>
                                     <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(alt.reason)}</p>
-                                    <div class="pt-0.5">
-                                        <a href="${searchUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-xs font-bold text-[#1e9e5a] hover:text-emerald-800 hover:underline">
-                                            <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
-                                            Ver en la web
+                                    <div class="pt-1 flex flex-wrap items-center gap-2">
+                                        <a href="${escapeHtml(openFoodFactsUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-[#1e9e5a] text-[11px] font-bold transition-colors">
+                                            <i data-lucide="search" class="w-3 h-3"></i>
+                                            Ver ficha nutricional
+                                        </a>
+                                        <a href="${escapeHtml(shopSearchUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold transition-colors">
+                                            <i data-lucide="shopping-bag" class="w-3 h-3"></i>
+                                            Buscar en tienda
                                         </a>
                                     </div>
                                 </div>
