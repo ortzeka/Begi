@@ -160,6 +160,27 @@
                 </button>
             </div>
 
+            <!-- Banner de diagnóstico si falla la conexión con IA -->
+            <div id="analyze-error-banner" class="hidden rounded-3xl bg-rose-50 border border-rose-200 p-4 space-y-2.5 text-xs text-rose-800">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2">
+                        <i data-lucide="alert-circle" class="w-4 h-4 text-rose-600 shrink-0 mt-0.5"></i>
+                        <div class="space-y-0.5">
+                            <p class="font-extrabold text-rose-900">No se pudo completar el análisis con IA</p>
+                            <p id="analyze-error-detail" class="text-rose-700 leading-relaxed"></p>
+                        </div>
+                    </div>
+                    <button type="button" onclick="hideAnalyzeError()" class="text-rose-400 hover:text-rose-700 shrink-0">
+                        <i data-lucide="x" class="w-4 h-4"></i>
+                    </button>
+                </div>
+                <div class="flex flex-wrap gap-2 pl-6">
+                    <button type="button" onclick="openSettingsModal()" class="px-3 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] transition-colors">
+                        Revisar y probar clave en Ajustes
+                    </button>
+                </div>
+            </div>
+
             <!-- Botón principal de análisis -->
             <div class="flex items-center gap-2.5 pt-1">
                 <button id="btn-analyze" type="button" onclick="analyzeProducts()" disabled class="flex-1 py-4 px-6 rounded-full bg-[#1e9e5a] hover:bg-[#17854a] disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none text-white text-sm font-extrabold shadow-yukaBtn transition-all flex items-center justify-center gap-2">
@@ -503,13 +524,17 @@
         const LEGACY_BASKET_KEY = 'savia_basket_v1';
         const API_KEY_STORAGE_KEY = 'begi_api_key_v1';
         const LEGACY_API_KEY_STORAGE_KEY = 'savia_api_key_v1';
+        const WORKING_MODEL_KEY = 'begi_working_model_v1';
         const DEFAULT_API_KEY = '';
 
         // Modelos activos de Google AI Studio con respaldo automático
         const GEMINI_MODELS = [
             'gemini-3.5-flash-lite',
             'gemini-3.8-flash',
-            'gemini-2.5-flash-lite'
+            'gemini-3.6-flash',
+            'gemini-2.5-flash',
+            'gemini-2.5-flash-lite',
+            'gemini-2.0-flash'
         ];
 
         let slots = [null, null, null];
@@ -804,7 +829,8 @@
 
             try {
                 let lastErr = '';
-                for (const model of GEMINI_MODELS) {
+                const modelsToTry = await getOrderedModelsToTry(key, true);
+                for (const model of modelsToTry) {
                     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
                     const res = await fetch(url, {
                         method: 'POST',
@@ -814,16 +840,20 @@
                         })
                     });
                     if (res.ok) {
-                        try { localStorage.setItem(API_KEY_STORAGE_KEY, key); } catch (e) {}
+                        try {
+                            localStorage.setItem(API_KEY_STORAGE_KEY, key);
+                            localStorage.setItem(WORKING_MODEL_KEY, model);
+                        } catch (e) {}
                         updateSettingsDot();
+                        hideAnalyzeError();
                         setSettingsStatus('ok', `Conexión correcta usando ${model}. ¡Ya puedes analizar!`);
                         return;
                     }
                     const errData = await res.json().catch(() => ({}));
                     lastErr = errData?.error?.message || `HTTP ${res.status}`;
-                    if (res.status === 400 || res.status === 401) break;
+                    if ((res.status === 400 && /api key/i.test(lastErr)) || res.status === 401) break;
                 }
-                setSettingsStatus('error', `No se pudo conectar: ${lastErr.slice(0, 100)}`);
+                setSettingsStatus('error', `No se pudo conectar: ${lastErr.slice(0, 140)}`);
             } catch (err) {
                 setSettingsStatus('error', 'Error de red. Comprueba tu conexión a internet.');
             } finally {
@@ -832,6 +862,63 @@
                     btn.textContent = 'Probar';
                 }
             }
+        }
+
+        function showAnalyzeError(message) {
+            const banner = document.getElementById('analyze-error-banner');
+            const detail = document.getElementById('analyze-error-detail');
+            if (detail) detail.textContent = message;
+            if (banner) banner.classList.remove('hidden');
+            refreshIcons();
+        }
+
+        function hideAnalyzeError() {
+            const banner = document.getElementById('analyze-error-banner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        /**
+         * Consulta dinámicamente a Google AI Studio los modelos habilitados para esta clave
+         * para evitar errores 404/403 si Google cambia nombres de modelos.
+         */
+        async function discoverAvailableGeminiModels(apiKey) {
+            try {
+                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
+                if (!res.ok) return [];
+                const data = await res.json();
+                const list = Array.isArray(data.models) ? data.models : [];
+                return list
+                    .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+                    .map(m => String(m.name || '').replace(/^models\//, ''))
+                    .filter(name => /gemini/i.test(name) && !/(tts|live|image|embedding|transcribe|audio|vision-001|deep-research|antigravity|decision)/i.test(name))
+                    .sort((a, b) => {
+                        const score = (n) => (/flash-lite/i.test(n) ? 3 : /flash/i.test(n) ? 2 : 1);
+                        return score(b) - score(a);
+                    });
+            } catch (e) {
+                return [];
+            }
+        }
+
+        async function getOrderedModelsToTry(apiKey, includeDiscovery = false) {
+            const seen = new Set();
+            const ordered = [];
+            const add = (m) => {
+                if (m && !seen.has(m)) {
+                    seen.add(m);
+                    ordered.push(m);
+                }
+            };
+            try {
+                const cached = localStorage.getItem(WORKING_MODEL_KEY);
+                if (cached) add(cached);
+            } catch (e) {}
+            GEMINI_MODELS.forEach(add);
+            if (includeDiscovery && apiKey) {
+                const discovered = await discoverAvailableGeminiModels(apiKey);
+                discovered.forEach(add);
+            }
+            return ordered;
         }
 
         function clearSavedApiKey() {
@@ -1438,9 +1525,13 @@
                 .filter(Boolean);
 
             if (activeItems.length === 0) return;
+            hideAnalyzeError();
 
-            if (!getEffectiveApiKey()) {
-                showToast('Pega tu clave gratuita de Google AI Studio en Ajustes para analizar.', 'error');
+            const allBarcodes = activeItems.every(item => item.type === 'barcode' && item.productData);
+            const hasKey = Boolean(getEffectiveApiKey());
+
+            if (!hasKey && !allBarcodes) {
+                showToast('Pega tu clave gratuita de Google AI Studio en Ajustes para analizar fotos.', 'error');
                 openSettingsModal();
                 return;
             }
@@ -1448,7 +1539,28 @@
             startLoadingExperience(activeItems);
 
             try {
-                const analysisResult = await callGeminiVisionAPI(activeItems);
+                let analysisResult = null;
+                let usedLocalFallback = false;
+                let fallbackReason = '';
+
+                if (hasKey) {
+                    try {
+                        analysisResult = await callGeminiVisionAPI(activeItems);
+                    } catch (aiErr) {
+                        if (allBarcodes) {
+                            usedLocalFallback = true;
+                            fallbackReason = aiErr?.userMessage || aiErr?.message || 'IA no disponible';
+                            analysisResult = buildLocalBarcodeAnalysis(activeItems);
+                        } else {
+                            throw aiErr;
+                        }
+                    }
+                } else {
+                    usedLocalFallback = true;
+                    fallbackReason = 'Sin clave API configurada';
+                    analysisResult = buildLocalBarcodeAnalysis(activeItems);
+                }
+
                 stopLoadingExperience();
 
                 const normalizedProducts = (analysisResult.products || []).map((p, idx) => {
@@ -1489,22 +1601,162 @@
                 clearAllSlots();
                 renderResults(record);
                 switchView('results');
+
+                if (usedLocalFallback) {
+                    showToast(`Analizado con datos nutricionales locales (${fallbackReason.slice(0, 60)})`);
+                }
             } catch (error) {
                 stopLoadingExperience();
                 console.error('Error en análisis Begi:', error);
                 switchView('compare');
-                const msg = error?.userMessage || 'Error al analizar. Revisa tu clave en Ajustes (botón Probar) o tu conexión.';
+                const msg = error?.userMessage || error?.message || 'Revisa tu clave en Ajustes (botón Probar) o tu conexión.';
+                showAnalyzeError(msg);
                 showToast(msg, 'error');
             }
         }
 
+        /**
+         * Respaldo local instantáneo para productos escaneados por código de barras (Open Food Facts)
+         * si Google IA falla, alcanza cuota o no hay clave configurada.
+         */
+        function buildLocalBarcodeAnalysis(activeItems) {
+            const products = activeItems.map(item => {
+                const d = item.productData || {};
+                const n = d.nutriments_100g || {};
+                const kcal = Number(n.energy_kcal ?? 0);
+                const sugar = Number(n.sugars_g ?? 0);
+                const satFat = Number(n.saturated_fat_g ?? 0);
+                const protein = Number(n.proteins_g ?? 0);
+                const fiber = Number(n.fiber_g ?? 0);
+                const salt = Number(n.salt_g ?? 0);
+                const nova = Number(d.nova_group || 3);
+
+                let score = 80;
+                if (nova === 1) score += 12;
+                else if (nova === 2) score += 4;
+                else if (nova === 3) score -= 4;
+                else if (nova >= 4) score -= 22;
+
+                if (sugar > 15) score -= 22;
+                else if (sugar > 10) score -= 14;
+                else if (sugar > 5) score -= 6;
+                else if (sugar <= 2) score += 4;
+
+                if (satFat > 5) score -= 14;
+                else if (satFat > 2) score -= 6;
+
+                if (salt > 1.5) score -= 14;
+                else if (salt > 0.8) score -= 6;
+                else if (salt <= 0.3) score += 4;
+
+                if (kcal > 380) score -= 10;
+                else if (kcal <= 100 && kcal > 0) score += 5;
+
+                if (protein >= 10) score += 6;
+                if (fiber >= 4) score += 6;
+
+                const rawAdditives = Array.isArray(d.additives) ? d.additives : [];
+                score -= Math.min(18, rawAdditives.length * 4);
+                score = Math.max(10, Math.min(98, Math.round(score)));
+
+                const highlights = [];
+                const warnings = [];
+                if (sugar <= 5) highlights.push('Bajo en azúcares');
+                if (salt <= 0.3) highlights.push('Bajo en sal');
+                if (protein >= 8) highlights.push('Alto en proteínas');
+                if (fiber >= 3) highlights.push('Rico en fibra');
+                if (nova === 1) highlights.push('Comida real');
+                if (sugar > 12) warnings.push('Alto en azúcar');
+                if (satFat > 5) warnings.push('Alto en grasas saturadas');
+                if (salt > 1.2) warnings.push('Alto en sal');
+                if (nova >= 4) warnings.push('Ultraprocesado');
+
+                const stores = [];
+                const brandText = `${d.brands || ''} ${d.stores || ''} ${d.name || ''}`.toLowerCase();
+                if (/hacendado|mercadona/.test(brandText)) stores.push('Mercadona');
+                if (/milbona|chef select|lidl/.test(brandText)) stores.push('Lidl');
+                if (/carrefour/.test(brandText)) stores.push('Carrefour');
+                if (/aldi|gutbio|milsani/.test(brandText)) stores.push('Aldi');
+                if (/dia\b/.test(brandText)) stores.push('Dia');
+                if (/alcampo|auchan/.test(brandText)) stores.push('Alcampo');
+                if (stores.length === 0) stores.push('Supermercados habituales');
+
+                const dietaryTags = [];
+                if (sugar <= 0.5) dietaryTags.push('Sin azúcar añadido');
+                if (salt <= 0.3) dietaryTags.push('Bajo en sodio');
+                if (protein >= 10) dietaryTags.push('Alto en proteínas');
+                (Array.isArray(d.allergens) ? d.allergens : []).slice(0, 4).forEach(tag => {
+                    const clean = String(tag).replace(/^[a-z]{2}:/i, '').replace(/-/g, ' ');
+                    if (clean) dietaryTags.push(`Contiene ${clean}`);
+                });
+
+                const keyAdditives = rawAdditives.slice(0, 8).map(tag => {
+                    const code = String(tag).replace(/^[a-z]{2}:/i, '').toUpperCase();
+                    return {
+                        code,
+                        name: 'Aditivo alimentario',
+                        riskLevel: /^E(102|104|110|122|124|129|150D|250|251|320|321|407|471|621|950|951|954|955)$/.test(code) ? 'Alto' : 'Moderado',
+                        description: 'Detectado en el etiquetado de Open Food Facts.'
+                    };
+                });
+
+                const processingLevel = nova === 1 ? 'Comida Real' : nova === 2 ? 'Ingrediente Culinario' : nova === 3 ? 'Buen Procesado' : 'Ultraprocesado';
+
+                return {
+                    name: d.name || item.name || 'Alimento',
+                    healthScore: score,
+                    shortDescription: `${processingLevel} con ${formatNum(kcal)} kcal, ${formatNum(sugar)} g de azúcar y ${formatNum(salt)} g de sal por 100 g (cálculo directo desde Open Food Facts).`,
+                    processingLevel,
+                    novaGroup: nova,
+                    supermarkets: stores,
+                    dietaryTags,
+                    highlights,
+                    warnings,
+                    healthierAlternatives: [],
+                    metrics: {
+                        caloriesPer100g: kcal,
+                        caloricDensityRating: kcal <= 120 ? 'Baja' : kcal <= 260 ? 'Media' : 'Alta',
+                        sugarPer100g: sugar,
+                        sugarRating: sugar <= 5 ? 'Bajo' : sugar <= 12 ? 'Moderado' : 'Alto',
+                        saturatedFatPer100g: satFat,
+                        proteinPer100g: protein,
+                        fiberPer100g: fiber,
+                        saltPer100g: salt
+                    },
+                    ingredientsAnalysis: d.ingredients || 'Lista de ingredientes no detallada en Open Food Facts.',
+                    keyAdditives
+                };
+            });
+
+            let bestIdx = 0;
+            products.forEach((p, i) => {
+                if (p.healthScore > products[bestIdx].healthScore) bestIdx = i;
+            });
+
+            const winner = products[bestIdx];
+            const comparisonSummary = products.length > 1
+                ? `${winner.name} (${winner.healthScore}% · ${getHealthCategoryFromScore(winner.healthScore).label}) es la mejor opción nutricional según su perfil de azúcares, sal, grasas saturadas y grado de procesamiento NOVA.`
+                : `${winner.name} obtiene ${winner.healthScore}% (${getHealthCategoryFromScore(winner.healthScore).label}) según sus valores nutricionales y nivel de procesamiento.`;
+
+            return { comparisonSummary, winnerIndex: bestIdx, products };
+        }
+
         function parseJsonSafely(rawText) {
-            const cleaned = String(rawText || '')
+            let cleaned = String(rawText || '')
                 .trim()
                 .replace(/^```(?:json)?\s*/i, '')
                 .replace(/\s*```$/i, '')
                 .trim();
-            return JSON.parse(cleaned);
+            try {
+                return JSON.parse(cleaned);
+            } catch (e) {
+                const firstBrace = cleaned.indexOf('{');
+                const lastBrace = cleaned.lastIndexOf('}');
+                if (firstBrace !== -1 && lastBrace > firstBrace) {
+                    return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+                }
+                throw e;
+            }
         }
 
         async function callGeminiVisionAPI(activeItems) {
@@ -1635,56 +1887,100 @@ Responde SIEMPRE en español claro y directo.`;
             };
 
             let lastError = null;
+            const candidateModels = await getOrderedModelsToTry(effectiveKey, false);
+            let triedDiscovery = false;
 
-            for (const model of GEMINI_MODELS) {
+            const requestModel = async (model, useSchema) => {
                 const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(effectiveKey)}`;
-                try {
-                    const response = await fetch(apiUrl, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
+                const bodyPayload = useSchema
+                    ? payload
+                    : {
+                        systemInstruction: payload.systemInstruction,
+                        contents: payload.contents,
+                        generationConfig: { responseMimeType: 'application/json' }
+                    };
 
-                    if (!response.ok) {
-                        const errBody = await response.json().catch(() => ({}));
-                        const apiMsg = errBody?.error?.message || `HTTP ${response.status}`;
-                        const err = new Error(`${model}: ${apiMsg}`);
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(bodyPayload)
+                });
 
-                        if (response.status === 400 && /api key/i.test(apiMsg)) {
-                            err.userMessage = 'Tu clave API no es válida. Revísala en Ajustes.';
-                            throw err;
-                        }
-                        if (response.status === 401) {
-                            err.userMessage = 'Clave API no autorizada. Genera una nueva en Google AI Studio.';
-                            throw err;
-                        }
-                        if (response.status === 429) {
-                            err.userMessage = 'Límite gratuito alcanzado temporalmente. Espera 1 minuto e inténtalo de nuevo.';
-                            lastError = err;
-                            continue;
-                        }
-                        // Si el modelo devuelve 403/404/503, prueba automáticamente el siguiente
-                        err.userMessage = `Error de Google IA (${response.status}): ${apiMsg.slice(0, 90)}`;
-                        lastError = err;
-                        continue;
-                    }
+                if (!response.ok) {
+                    const errBody = await response.json().catch(() => ({}));
+                    const apiMsg = errBody?.error?.message || `HTTP ${response.status}`;
+                    const err = new Error(`${model}: ${apiMsg}`);
+                    err.httpStatus = response.status;
+                    err.apiMsg = apiMsg;
 
-                    const result = await response.json();
-                    const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
-                    if (!text) {
-                        lastError = new Error(`${model}: Respuesta vacía`);
-                        lastError.userMessage = 'La IA devolvió una respuesta vacía. Inténtalo de nuevo.';
-                        continue;
-                    }
-                    return parseJsonSafely(text);
-                } catch (err) {
-                    if (err?.userMessage && /clave api/i.test(err.userMessage)) {
+                    if (response.status === 400 && /api key/i.test(apiMsg)) {
+                        err.userMessage = 'Tu clave API no es válida. Revísala en Ajustes.';
+                        err.fatalKey = true;
                         throw err;
                     }
-                    lastError = err;
+                    if (response.status === 401) {
+                        err.userMessage = 'Clave API no autorizada. Genera una nueva en Google AI Studio.';
+                        err.fatalKey = true;
+                        throw err;
+                    }
+                    if (response.status === 429) {
+                        err.userMessage = 'Límite gratuito alcanzado temporalmente. Espera 1 minuto e inténtalo de nuevo.';
+                    } else {
+                        err.userMessage = `Error de Google IA (${response.status}): ${apiMsg.slice(0, 110)}`;
+                    }
+                    throw err;
+                }
+
+                const result = await response.json();
+                const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (!text) {
+                    const err = new Error(`${model}: Respuesta vacía`);
+                    err.userMessage = 'La IA devolvió una respuesta vacía. Inténtalo de nuevo.';
+                    throw err;
+                }
+                const parsed = parseJsonSafely(text);
+                if (!parsed || !Array.isArray(parsed.products) || parsed.products.length === 0) {
+                    const err = new Error(`${model}: JSON incompleto`);
+                    err.userMessage = 'La IA devolvió un formato incompleto.';
+                    throw err;
+                }
+                try { localStorage.setItem(WORKING_MODEL_KEY, model); } catch (e) {}
+                return parsed;
+            };
+
+            for (let i = 0; i < candidateModels.length; i++) {
+                const model = candidateModels[i];
+                try {
+                    return await requestModel(model, true);
+                } catch (err) {
+                    if (err?.fatalKey) throw err;
+
+                    // Si el modelo rechazó el responseSchema con 400, reintenta solo con JSON
+                    if (err?.httpStatus === 400) {
+                        try {
+                            return await requestModel(model, false);
+                        } catch (retryErr) {
+                            if (retryErr?.fatalKey) throw retryErr;
+                            lastError = retryErr;
+                        }
+                    } else {
+                        lastError = err;
+                    }
+                }
+
+                // Si todos los modelos por defecto fallaron, descubre dinámicamente los habilitados para esta clave
+                if (i === candidateModels.length - 1 && !triedDiscovery) {
+                    triedDiscovery = true;
+                    const discovered = await discoverAvailableGeminiModels(effectiveKey);
+                    discovered.forEach(m => {
+                        if (!candidateModels.includes(m)) candidateModels.push(m);
+                    });
                 }
             }
 
+            if (lastError && !lastError.userMessage) {
+                lastError.userMessage = `Error al conectar con Google IA: ${String(lastError.message || '').slice(0, 110)}`;
+            }
             throw lastError || new Error('No se pudo conectar con ningún modelo de Gemini.');
         }
 
